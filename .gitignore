@@ -1,0 +1,13 @@
+# Dataset (large; download it yourself, see data/README.md)
+data/*.csv
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# OS
+.DS_Store

@@ -20,6 +20,11 @@ Usage (from the repo root):
 """
 from __future__ import annotations
 
+import os
+import platform
+import sys
+import sklearn
+
 import argparse
 import copy
 import json
@@ -31,7 +36,7 @@ import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, ClassifierMixin, clone
 from sklearn.cluster import KMeans
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import RandomForestClassifier, IsolationForest
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.metrics import (
     accuracy_score,
@@ -76,7 +81,7 @@ def map_label(label):
     return np.nan
 
 
-def load_web_attacks(csv_path, dedupe=False):
+def load_web_attacks(csv_path, dedupe=False, drop_ports=False):
     """Load and clean the CSV. Returns (X, y, info).
 
     X is *unscaled*: scaling happens inside each CV fold (see make_preprocessor).
@@ -92,8 +97,15 @@ def load_web_attacks(csv_path, dedupe=False):
 
     rows_after_cleaning = len(df)
     duplicate_rows = int(df.duplicated().sum())
+    feature_cols = [c for c in df.columns if c != "Label"]
+    feature_only_duplicates = int(df.duplicated(subset=feature_cols).sum())
+    conflicting_label_duplicates = feature_only_duplicates - duplicate_rows
+
     if dedupe:
         df = df.drop_duplicates()
+
+    if drop_ports:
+        df = df.drop(columns=["Dst Port", "Dst Port Shortcut", "Destination Port"], errors="ignore")
 
     y = df["Label"].to_numpy()
     X = df.drop(columns=["Label"]).select_dtypes(include=[np.number])
@@ -106,8 +118,11 @@ def load_web_attacks(csv_path, dedupe=False):
         "class_counts": {
             CLASS_NAMES[i]: int((y == i).sum()) for i in CLASS_IDS
         },
+        "drop_ports" : bool(drop_ports),
+        "feature_only_duplicates" : feature_only_duplicates,
+        "conflicting_label_duplicates": conflicting_label_duplicates,
     }
-    return X.to_numpy(dtype=float), y, info
+    return X.to_numpy(dtype='float32'), y, info
 
 
 def _clip(a):
@@ -150,12 +165,29 @@ class ClusterLabelMapper(BaseEstimator, ClassifierMixin):
         self.default_ = int(np.bincount(y).argmax())
         return self
 
+
     def predict(self, X):
         clusters = np.asarray(self.model_.predict(X))
         return np.array(
             [self.mapping_.get(int(c), self.default_) for c in clusters]
         )
 
+class BenignAnomalyDetector(BaseEstimator, ClassifierMixin):
+
+    def __init__(self, estimator):
+        self.estimator = estimator
+
+    def fit(self, X, y):
+        try:
+            self.model_ = clone(self.estimator)
+        except TypeError:  # estimator that is not fully sklearn-compatible
+            self.model_ = copy.deepcopy(self.estimator)
+        self.model_.fit(X[y == 0])  # Fit only on benign samples
+        return self
+
+    def predict(self, X):
+        pred = self.model_.predict(X)
+        return np.where(pred == -1, 1, 0)  # Map anomalies to class 1 (attack), normal to class 0 (benign)
 
 def build_models(n_features, seed=42):
     """The notebook's 13 configurations (same hyperparameters)."""
@@ -180,6 +212,9 @@ def build_models(n_features, seed=42):
     models["EM"] = ClusterLabelMapper(
         GaussianMixture(n_components=4, random_state=seed)
     )
+    models["Isolation Forest"] = BenignAnomalyDetector(
+        IsolationForest(n_estimators=100, max_samples="auto", contamination="auto", random_state=seed))
+
     try:
         from sklearn_som.som import SOM
 
@@ -197,6 +232,8 @@ def summarize(y_true, y_pred):
     _, recall, f1, _ = precision_recall_fscore_support(
         y_true, y_pred, labels=CLASS_IDS, zero_division=0
     )
+    tn, fp, fn, tp = confusion_matrix(y_true != 0, y_pred != 0, labels=[False, True]).ravel()
+
     row = {
         "Accuracy": accuracy_score(y_true, y_pred),
         "Macro-F1": f1_score(
@@ -205,6 +242,8 @@ def summarize(y_true, y_pred):
         "Weighted-F1": f1_score(
             y_true, y_pred, labels=CLASS_IDS, average="weighted", zero_division=0
         ),
+        "FPR": fp / (fp + tn) if (fp + tn) > 0 else 0.0,
+        "False Alerts / 10k Benign": (fp / (tn + fp)) * 10000 if (tn + fp) > 0 else 0.0,
     }
     for i, name in enumerate(CLASS_NAMES):
         row[f"Recall {name}"] = recall[i]
@@ -289,9 +328,19 @@ def main(argv=None):
     )
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--drop-ports", action="store_true", help="drop destination port/shortcut columns")
     args = ap.parse_args(argv)
 
-    X, y, info = load_web_attacks(args.csv, dedupe=args.dedupe)
+    X, y, info = load_web_attacks(args.csv, dedupe=args.dedupe, drop_ports=args.drop_ports)
+    info["environment"] = {
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "processor": platform.processor() or platform.machine(),
+        "cpu_count": os.cpu_count(),
+        "numpy": np.__version__,
+        "pandas": pd.__version__,
+        "sklearn": sklearn.__version__,
+    }
     print(json.dumps(info, indent=2))
 
     models = build_models(X.shape[1], seed=args.seed)
@@ -310,6 +359,8 @@ def main(argv=None):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     suffix = "_dedup" if args.dedupe else ""
+    suffix += "_no_ports" if args.drop_ports else ""
+
     table.round(4).to_csv(out / f"extended_cv{suffix}.csv", index=False)
     with open(out / f"confusion_matrices{suffix}.json", "w") as f:
         json.dump(

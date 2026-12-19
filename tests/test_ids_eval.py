@@ -66,6 +66,7 @@ def test_loader_cleans_and_dedupes(tmp_path):
 
     X, y, info = ids_eval.load_web_attacks(path)
     assert X.shape == (6, 2)
+    assert X.dtype == np.float32
     assert info["duplicate_rows"] == 1
     assert info["class_counts"] == {
         "Benign": 3, "Brute Force": 1, "XSS": 1, "SQL Injection": 1,
@@ -73,6 +74,11 @@ def test_loader_cleans_and_dedupes(tmp_path):
 
     X2, y2, info2 = ids_eval.load_web_attacks(path, dedupe=True)
     assert X2.shape == (5, 2) and info2["rows_used"] == 5
+
+    X3, y3, info3 = ids_eval.load_web_attacks(path, drop_ports=True)
+    assert X3.shape[1] == 2 and info3["drop_ports"] is True
+
+    
 
 
 def test_evaluate_cv_reports_per_class_metrics():
@@ -88,3 +94,15 @@ def test_evaluate_cv_reports_per_class_metrics():
     assert tree["Accuracy"] > 0.95
     assert tree["Recall Benign"] > 0.95
     assert matrices["Decision Tree"].sum() == len(y)  # every row predicted once
+
+def test_summarize_fpr_and_benign_only():
+    y_true = np.array([0,0,0,0,1,2,3])
+    y_pred = np.array([0,0,2,3,1,0,3])
+    # Indices 2 and 3: true=0 (Benign), predicted=2,3 (malicious)
+    row = ids_eval.summarize(y_true, y_pred)
+    assert row["FPR"] == pytest.approx(0.5)
+    assert row["False Alerts / 10k Benign"] == pytest.approx(5000.0)
+
+    # Edge case: all Benign
+    benign_only = ids_eval.summarize(np.array([0,0]), np.array([0,0]))
+    assert benign_only["FPR"] == 0.0
