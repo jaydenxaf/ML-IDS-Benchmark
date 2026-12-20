@@ -1,0 +1,3 @@
+Algorithm,Target FPR,Realized FPR,False Alerts / 10k Benign,PR-AUC,Recall Any Attack,Detect Brute Force,Detect XSS,Detect SQL Injection,T1(s),T2(s)
+Isolation Forest (benign-only),0.01,0.0101,100.9035,0.0224,0.0033,0.0,0.0107,0.0,0.6467,0.2361
+Isolation Forest (benign-only),0.001,0.0009,9.0103,0.0224,0.0,0.0,0.0,0.0,0.6467,0.2361

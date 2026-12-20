@@ -1,0 +1,26 @@
+{
+  "rows_after_cleaning": 170231,
+  "duplicate_rows": 6052,
+  "deduplicated": true,
+  "rows_used": 164179,
+  "n_features": 78,
+  "class_counts": {
+    "Benign": 162036,
+    "Brute Force": 1470,
+    "XSS": 652,
+    "SQL Injection": 21
+  },
+  "drop_ports": false,
+  "dropped_columns": [],
+  "feature_only_duplicates": 6052,
+  "conflicting_label_duplicates": 0,
+  "environment": {
+    "python": "3.13.18",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "processor": "x86_64",
+    "cpu_count": 2,
+    "numpy": "2.4.6",
+    "pandas": "2.2.3",
+    "sklearn": "1.6.1"
+  }
+}
