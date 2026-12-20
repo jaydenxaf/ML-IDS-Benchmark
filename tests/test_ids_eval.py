@@ -3,6 +3,7 @@ real CIC-IDS2017 results."""
 import numpy as np
 import pytest
 from sklearn.cluster import KMeans
+from sklearn.ensemble import IsolationForest
 from sklearn.metrics import accuracy_score
 
 from src import ids_eval
@@ -106,3 +107,66 @@ def test_summarize_fpr_and_benign_only():
     # Edge case: all Benign
     benign_only = ids_eval.summarize(np.array([0,0]), np.array([0,0]))
     assert benign_only["FPR"] == 0.0
+
+def test_benign_anomaly_detector_ignores_attack_rows():
+    X, y, _ = make_blobs_imbalanced(seed=1, counts=(200, 20, 10, 5), d=4)
+    X_corrupted = X.copy()
+    X_corrupted[y != 0] = 1e9  # massively corrupt every attack row
+
+    base_est = IsolationForest(n_estimators=50, random_state=42)
+    det_clean = ids_eval.BenignAnomalyDetector(base_est, seed=42).fit(X, y)
+    det_corrupt = ids_eval.BenignAnomalyDetector(base_est, seed=42).fit(X_corrupted, y)
+
+    X_probe = X[:30]
+    assert np.array_equal(det_clean.anomaly_score(X_probe), det_corrupt.anomaly_score(X_probe))
+    assert det_clean.thresholds_ == det_corrupt.thresholds_
+
+
+def test_evaluate_anomaly_cv_detects_xss():
+    rng = np.random.default_rng(7)
+    X_benign = rng.normal(0, 1, size=(400, 4))
+    X_bf = rng.normal(25, 0.5, size=(10, 4))
+    X_xss = rng.normal(50, 0.5, size=(10, 4))
+    X_sqli = rng.normal(-50, 0.5, size=(10, 4))
+    X = np.vstack([X_benign, X_bf, X_xss, X_sqli]).astype(np.float32)
+    y = np.concatenate([
+        np.zeros(len(X_benign), dtype=int),
+        np.full(len(X_bf), 1, dtype=int),
+        np.full(len(X_xss), 2, dtype=int),
+        np.full(len(X_sqli), 3, dtype=int),
+    ])
+
+    detector = ids_eval.BenignAnomalyDetector(
+        IsolationForest(n_estimators=50, random_state=42),
+        target_fprs=(0.01, 0.001),
+        val_frac=0.2,
+        seed=42,
+    )
+    table = ids_eval.evaluate_anomaly_cv(detector, X, y, n_splits=2, seed=42)
+    assert len(table) == 2
+    assert (table["Detect XSS"] == 1.0).all()
+    assert (table["Detect SQL Injection"] == 1.0).all()
+    assert (table["PR-AUC"] > 0.99).all()
+
+
+def test_drop_ports_runs_before_dedupe(tmp_path):
+    text = (
+        "Flow Duration, Destination Port, Label\n"
+        "100,80,BENIGN\n"
+        "100,443,BENIGN\n"  # differs only in Destination Port
+        "200,80,Web Attack - XSS\n"
+    )
+    path = tmp_path / "ports.csv"
+    path.write_text(text, encoding="utf-8")
+
+    # Without drop_ports, rows 1 and 2 are distinct -> 3 rows remain
+    X_kept, _, info_kept = ids_eval.load_web_attacks(path, dedupe=True, drop_ports=False)
+    assert X_kept.shape == (3, 2)
+    assert info_kept["dropped_columns"] == []
+
+    # With drop_ports before dedupe, rows 1 and 2 collapse to 1 -> 2 rows remain
+    X_drop, _, info_drop = ids_eval.load_web_attacks(path, dedupe=True, drop_ports=True)
+    assert X_drop.shape == (2, 1)
+    assert info_drop["duplicate_rows"] == 1
+    assert info_drop["dropped_columns"] == ["Destination Port"]
+    assert info_drop["drop_ports"] is True
